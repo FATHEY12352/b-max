@@ -1,0 +1,194 @@
+import tkinter as tk
+from tkinter import ttk
+from tkinter import scrolledtext
+import serial
+import serial.tools.list_ports
+import time
+import datetime
+
+# --- الألوان (Modern Dark Theme) ---
+BG_MAIN = "#101010"       # خلفية سوداء مطفية
+BG_PANEL = "#1c1c1c"      # خلفية البانلز
+ACCENT = "#00adb5"        # لون السيان المميز
+ACCENT_2 = "#ff2e63"      # لون أحمر للأزرار الخطرة
+TEXT_MAIN = "#eeeeee"
+TEXT_DIM = "#aaaaaa"
+
+class InMoovDirectGUI:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("INMOOV DIRECT CONTROL | ESP32")
+        self.root.geometry("1000x750")
+        self.root.configure(bg=BG_MAIN)
+        
+        self.ser = None
+        self.fingers_enabled = False # حالة تفعيل الأصابع
+        
+        self.create_header()
+        self.create_body()
+        self.create_footer()
+        
+        self.log_msg("System Ready. Connect to ESP32.", "SYS")
+
+    def create_header(self):
+        # الشريط العلوي
+        header = tk.Frame(self.root, bg=BG_PANEL, height=60, pady=10)
+        header.pack(fill=tk.X)
+        
+        # العنوان
+        tk.Label(header, text="INMOOV CORE", font=("Impact", 22), bg=BG_PANEL, fg=ACCENT).pack(side=tk.LEFT, padx=20)
+        
+        # اختيار الذراع (منطق واجهة فقط حالياً)
+        self.arm_var = tk.StringVar(value="RIGHT")
+        tk.Radiobutton(header, text="RIGHT ARM", variable=self.arm_var, value="RIGHT", 
+                       bg=BG_PANEL, fg="white", selectcolor="#333", font=("Arial", 10, "bold"),
+                       command=lambda: self.log_msg("Switched to RIGHT ARM context", "INFO")).pack(side=tk.LEFT, padx=10)
+        
+        tk.Radiobutton(header, text="LEFT ARM", variable=self.arm_var, value="LEFT", 
+                       bg=BG_PANEL, fg="white", selectcolor="#333", font=("Arial", 10, "bold"),
+                       command=lambda: self.log_msg("Switched to LEFT ARM context", "INFO")).pack(side=tk.LEFT, padx=10)
+
+        # الاتصال
+        conn_frame = tk.Frame(header, bg=BG_PANEL)
+        conn_frame.pack(side=tk.RIGHT, padx=20)
+        
+        self.ports = [p.device for p in serial.tools.list_ports.comports()]
+        self.port_var = tk.StringVar()
+        if self.ports: self.port_var.set(self.ports[0])
+        
+        self.combo = ttk.Combobox(conn_frame, textvariable=self.port_var, values=self.ports, width=10)
+        self.combo.pack(side=tk.LEFT, padx=5)
+        
+        self.btn_conn = tk.Button(conn_frame, text="CONNECT", bg=ACCENT, fg="white", font=("Arial", 9, "bold"), command=self.connect_serial)
+        self.btn_conn.pack(side=tk.LEFT)
+
+    def create_body(self):
+        # الجسم الرئيسي مقسم لعمودين
+        main_frame = tk.Frame(self.root, bg=BG_MAIN)
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
+        
+        # --- العمود الأيسر: الذراع والجذع ---
+        left_col = tk.Frame(main_frame, bg=BG_PANEL, width=450)
+        left_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=10)
+        
+        self.create_section_title(left_col, "ARM & TORSO KINEMATICS")
+        
+        # 1. الكتف (دوران)
+        self.create_slider(left_col, "Shoulder Rotate (Rotator)", 0)
+        # 2. الكتف (رفع) - طلبك الخاص
+        self.create_slider(left_col, "Shoulder Lift (Omoplate)", 1)
+        # 3. الكوع
+        self.create_slider(left_col, "Elbow Flex", 2)
+        # 4. المعصم
+        self.create_slider(left_col, "Wrist Rotate", 3)
+
+        # --- العمود الأيمن: اليد والأصابع ---
+        right_col = tk.Frame(main_frame, bg=BG_PANEL, width=450)
+        right_col.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=10)
+        
+        self.create_section_title(right_col, "HAND MANIPULATION")
+        
+        # زر تفعيل الأصابع (Safety Switch)
+        self.btn_finger_toggle = tk.Button(right_col, text="🔒 UNLOCK FINGERS CONTROL", bg="#444", fg="#aaa", 
+                                           font=("Arial", 10, "bold"), command=self.toggle_fingers)
+        self.btn_finger_toggle.pack(pady=10, fill=tk.X, padx=40)
+        
+        # الأصابع (مخفية أو معطلة في البداية)
+        self.finger_frame = tk.Frame(right_col, bg=BG_PANEL)
+        self.finger_frame.pack(fill=tk.BOTH, expand=True)
+        
+        fingers = ["Thumb", "Index", "Middle", "Ring", "Pinky"]
+        self.finger_sliders = []
+        for i, name in enumerate(fingers):
+            s = self.create_slider(self.finger_frame, f"{name} Finger", 4+i, enabled=False)
+            self.finger_sliders.append(s)
+
+        # زر التحكم الشامل (SYNC)
+        tk.Button(right_col, text="♻ SYNC ALL (HOME POS)", bg=ACCENT, fg="white", font=("Arial", 11, "bold"), 
+                  command=self.sync_all, height=2).pack(side=tk.BOTTOM, fill=tk.X, padx=20, pady=20)
+
+    def create_footer(self):
+        # اللوج (Logs)
+        footer = tk.Frame(self.root, bg="#000", height=150)
+        footer.pack(side=tk.BOTTOM, fill=tk.X)
+        
+        tk.Label(footer, text="SYSTEM DIAGNOSTICS & LOGS", bg="#222", fg="#777", font=("Consolas", 8)).pack(fill=tk.X)
+        
+        self.log_area = scrolledtext.ScrolledText(footer, height=8, bg="black", fg=ACCENT, font=("Consolas", 10))
+        self.log_area.pack(fill=tk.BOTH, expand=True)
+
+    # --- دوال المساعدة ---
+    def create_section_title(self, parent, text):
+        tk.Label(parent, text=text, bg=BG_PANEL, fg=TEXT_DIM, font=("Arial", 12, "bold"), pady=15).pack()
+
+    def create_slider(self, parent, label_text, motor_id, enabled=True):
+        frame = tk.Frame(parent, bg=BG_PANEL)
+        frame.pack(fill=tk.X, padx=20, pady=5)
+        
+        tk.Label(frame, text=label_text, bg=BG_PANEL, fg="white", width=20, anchor="w").pack(side=tk.LEFT)
+        
+        state = "normal" if enabled else "disabled"
+        slider = ttk.Scale(frame, from_=0, to=180, orient=tk.HORIZONTAL, state=state)
+        slider.set(90)
+        slider.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10)
+        
+        val_lbl = tk.Label(frame, text="90", bg=BG_PANEL, fg=ACCENT, width=3)
+        val_lbl.pack(side=tk.RIGHT)
+        
+        slider.configure(command=lambda v, m=motor_id, l=val_lbl: self.send_cmd(m, v, l))
+        return slider
+
+    def toggle_fingers(self):
+        self.fingers_enabled = not self.fingers_enabled
+        if self.fingers_enabled:
+            self.btn_finger_toggle.config(text="🔓 LOCK FINGERS CONTROL", bg=ACCENT_2, fg="white")
+            state = "normal"
+            self.log_msg("Finger Control ENABLED", "WARN")
+        else:
+            self.btn_finger_toggle.config(text="🔒 UNLOCK FINGERS CONTROL", bg="#444", fg="#aaa")
+            state = "disabled"
+            self.log_msg("Finger Control DISABLED", "INFO")
+            
+        for s in self.finger_sliders:
+            s.configure(state=state)
+
+    def sync_all(self):
+        self.log_msg("Syncing all motors to Home (90)...", "SYS")
+        for i in range(9):
+            self.send_direct(i, 90)
+        # إعادة ضبط السلايدرات في الواجهة ممكن تتعمل هنا لو حبيت
+
+    def send_cmd(self, id, value, label):
+        angle = int(float(value))
+        label.config(text=str(angle))
+        self.send_direct(id, angle)
+
+    def send_direct(self, id, angle):
+        if self.ser and self.ser.is_open:
+            cmd = f"{id} {angle}\n"
+            try:
+                self.ser.write(cmd.encode())
+            except Exception as e:
+                self.log_msg(f"Send Error: {e}", "ERR")
+
+    def connect_serial(self):
+        port = self.port_var.get()
+        if not port: return
+        try:
+            if self.ser: self.ser.close()
+            self.ser = serial.Serial(port, 115200, timeout=0.1)
+            time.sleep(2)
+            self.log_msg(f"Connected to {port} successfully.", "SUCCESS")
+            self.btn_conn.config(bg="#4caf50", text="OK")
+        except Exception as e:
+            self.log_msg(f"Connection Failed: {e}", "ERR")
+
+    def log_msg(self, msg, tag):
+        ts = datetime.datetime.now().strftime("%H:%M:%S")
+        self.log_area.insert(tk.END, f"[{ts}] [{tag}] {msg}\n")
+        self.log_area.see(tk.END)
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = InMoovDirectGUI(root)
+    root.mainloop()
